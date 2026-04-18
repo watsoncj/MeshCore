@@ -597,12 +597,17 @@ int MyMesh::searchPeersByHash(const uint8_t *hash) {
       matching_peer_indexes[n++] = i; // store the INDEXES of matching contacts (for subsequent 'peer' methods)
     }
   }
+  if (ping_active && ping_target.isHashMatch(hash)) {
+    matching_peer_indexes[n++] = -2; // sentinel for ping target
+  }
   return n;
 }
 
 void MyMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
   int i = matching_peer_indexes[peer_idx];
-  if (i >= 0 && i < acl.getNumClients()) {
+  if (i == -2) {
+    memcpy(dest_secret, ping_secret, PUB_KEY_SIZE);
+  } else if (i >= 0 && i < acl.getNumClients()) {
     // lookup pre-calculated shared_secret
     memcpy(dest_secret, acl.getClientByIdx(i)->shared_secret, PUB_KEY_SIZE);
   } else {
@@ -633,6 +638,16 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                             uint8_t *data, size_t len) {
   int i = matching_peer_indexes[sender_idx];
+  if (i == -2) {
+    if (type == PAYLOAD_TYPE_RESPONSE && ping_active) {
+      unsigned long rtt = millis() - ping_sent_at;
+      float snr = _radio->getLastSNR();
+      float rssi = _radio->getLastRSSI();
+      Serial.printf("pong: RTT=%lums SNR=%.1f RSSI=%.0f\n", rtt, snr, rssi);
+      ping_active = false;
+    }
+    return;
+  }
   if (i < 0 || i >= acl.getNumClients()) { // get from our known_clients table (sender SHOULD already be known in this context)
     MESH_DEBUG_PRINTLN("onPeerDataRecv: invalid peer idx: %d", i);
     return;
@@ -848,6 +863,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   set_radio_at = revert_radio_at = 0;
   _logging = false;
   region_load_active = false;
+  ping_active = false;
 
 #if MAX_NEIGHBOURS
   memset(neighbours, 0, sizeof(neighbours));
@@ -1276,6 +1292,49 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
     } else {
       strcpy(reply, "Err - ??");
     }
+  } else if (sender_timestamp == 0 && memcmp(command, "ping ", 5) == 0) {
+#if MAX_NEIGHBOURS
+    const char* hex = &command[5];
+    uint8_t pubkey[PUB_KEY_SIZE];
+    int hex_len = min((int)strlen(hex), PUB_KEY_SIZE*2);
+    int pubkey_len = hex_len / 2;
+    if (!mesh::Utils::fromHex(pubkey, pubkey_len, hex)) {
+      strcpy(reply, "Err - bad pubkey");
+    } else {
+      NeighbourInfo* target = NULL;
+      for (int i = 0; i < MAX_NEIGHBOURS; i++) {
+        if (neighbours[i].heard_timestamp > 0 && memcmp(neighbours[i].id.pub_key, pubkey, pubkey_len) == 0) {
+          target = &neighbours[i];
+          break;
+        }
+      }
+      if (target == NULL) {
+        strcpy(reply, "Err - neighbor not found");
+      } else {
+        ping_target = target->id;
+        self_id.calcSharedSecret(ping_secret, ping_target);
+
+        uint8_t req_data[6];
+        uint32_t tag = getRTCClock()->getCurrentTimeUnique();
+        memcpy(req_data, &tag, 4);
+        req_data[4] = ANON_REQ_TYPE_BASIC;
+        req_data[5] = 0; // reply_path_len = 0 (zero-hop, no path needed)
+
+        mesh::Packet* pkt = createAnonDatagram(PAYLOAD_TYPE_ANON_REQ, self_id, ping_target, ping_secret, req_data, 6);
+        if (pkt) {
+          ping_sent_at = millis();
+          ping_timeout_at = ping_sent_at + 5000;
+          ping_active = true;
+          sendZeroHop(pkt);
+          strcpy(reply, "OK - ping sent");
+        } else {
+          strcpy(reply, "Err - packet pool full");
+        }
+      }
+    }
+#else
+    strcpy(reply, "Err - neighbors not enabled");
+#endif
   } else if (memcmp(command, "discover.neighbors", 18) == 0) {
     const char* sub = command + 18;
     while (*sub == ' ') sub++;
@@ -1321,6 +1380,12 @@ void MyMesh::loop() {
     revert_radio_at = 0;                                        // clear timer
     radio_set_params(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
     MESH_DEBUG_PRINTLN("Radio params restored");
+  }
+
+  // check for ping timeout
+  if (ping_active && millisHasNowPassed(ping_timeout_at)) {
+    Serial.println("ping: timeout");
+    ping_active = false;
   }
 
   // is pending dirty contacts write needed?

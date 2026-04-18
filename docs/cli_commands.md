@@ -63,6 +63,19 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+### Ping a neighbor
+**Usage:**
+- `ping <pubkey_prefix>`
+
+**Parameters:**
+- `pubkey_prefix`: Hex public key prefix of a neighbor (from `neighbors` output)
+
+**Serial Only:** Yes
+
+**Note:** Sends an anonymous request to the target neighbor and prints the round-trip time (RTT), SNR, and RSSI when a response is received. Times out after 5 seconds. The target repeater does not require any firmware update.
+
+---
+
 ### Send a zero-hop advert
 **Usage:**
 - `advert.zerohop`

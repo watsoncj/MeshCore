@@ -112,6 +112,11 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint8_t pending_sf;
   uint8_t pending_cr;
   int  matching_peer_indexes[MAX_CLIENTS];
+  mesh::Identity ping_target;
+  uint8_t ping_secret[PUB_KEY_SIZE];
+  unsigned long ping_sent_at;
+  unsigned long ping_timeout_at;
+  bool ping_active;
 #if defined(WITH_RS232_BRIDGE)
   RS232Bridge bridge;
 #elif defined(WITH_ESPNOW_BRIDGE)
